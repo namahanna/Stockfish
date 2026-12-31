@@ -360,6 +360,9 @@ class Worker {
     Depth     rootDepth;
     bool      seekMate = false;
 
+    i64 cvAbsEma  = 0;
+    u32 cvNormMul = 1u << 16;
+
     PVMoves lastIterationIdxPV;
 
     usize                     threadIdx, numaThreadIdx, numaTotal;

@@ -89,6 +89,12 @@ constexpr u64 NODES_LIMIT_OUTPUT = 10'000'000;
 constexpr int SEARCHEDLIST_CAPACITY = 32;
 using SearchedList                  = ValueList<Move, SEARCHEDLIST_CAPACITY>;
 
+// Down-scale-only per-search EMA ceiling for search |correctionValue| uncertainty terms.
+// Keeps Open/Mid bit-exact (cvNormMul == 1.0) while proportionally scaling down inflated endgames.
+constexpr i64 CV_NORM_TARGET  = 12'000'000;
+constexpr i64 CV_NORM_MAX_EMA = 64'000'000;
+constexpr int CV_NORM_SHIFT   = 16;
+
 // Reductions lookup table indexed by depth or move number.
 const std::array<int, MAX_MOVES> reductions = [] {
     std::array<int, MAX_MOVES> table{};
@@ -451,6 +457,9 @@ bool Search::Worker::iterative_deepening() {
     int  searchAgainCounter = 0;
     u64  totalEffort        = 0;
     bool uciPvSent          = false;
+
+    cvAbsEma  = 0;
+    cvNormMul = 1u << CV_NORM_SHIFT;
 
     lowPlyHistory.fill(105);
 
@@ -920,6 +929,16 @@ Value Search::Worker::search(
     bestMove  = Move::none();
 
     const auto correctionValue = correction_value(*this, pos, ss);
+    if ((u64(nodes) & 127) == 0)
+    {
+        cvAbsEma  = (cvAbsEma * 63 + i64(std::abs(correctionValue))) >> 6;
+        cvNormMul = cvAbsEma > CV_NORM_TARGET
+                    ? u32((CV_NORM_TARGET << CV_NORM_SHIFT) / std::min(cvAbsEma, CV_NORM_MAX_EMA))
+                    : (1u << CV_NORM_SHIFT);
+    }
+    const auto norm_abs_cv = [&]() {
+        return int((i64(std::abs(correctionValue)) * cvNormMul) >> CV_NORM_SHIFT);
+    };
 
     // Step 4. Transposition table lookup
     const Key posKey               = pos.key();
@@ -1109,7 +1128,7 @@ Value Search::Worker::search(
 
         Value futilityMargin = futilityMult * depth
                              - (2790 * improving + 316 * opponentWorsening) * futilityMult / 1024
-                             + std::abs(correctionValue) / 187260;
+                             + norm_abs_cv() / 187260;
 
         if (eval - futilityMargin >= beta)
             return (702 * beta + 322 * eval) / 1024;
@@ -1442,7 +1461,7 @@ moves_loop:  // When in check, search starts here
             r += 696;
 
             r -= moveCount * 70;
-            r -= std::abs(correctionValue) / 25622;
+            r -= norm_abs_cv() / 25622;
 
             // Increase reduction for cut nodes
             if (cutNode)
